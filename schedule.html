@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>인터뷰 가능 일정 선택</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Firebase SDK -->
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+  <!-- App Config -->
+  <script src="config.js"></script>
+  <style>
+    /* 타임슬롯 선택 토글 */
+    .slot-btn {
+      transition: all 0.12s ease;
+      user-select: none;
+    }
+    .slot-btn.selected {
+      background-color: #4F46E5;
+      color: #fff;
+      border-color: #4F46E5;
+    }
+    .slot-btn:not(.selected):hover {
+      border-color: #818CF8;
+      color: #4F46E5;
+    }
+  </style>
+</head>
+<body class="bg-gray-50 min-h-screen flex items-center justify-center p-4">
+
+  <!-- 로딩 -->
+  <div id="loading" class="text-center">
+    <div class="animate-spin rounded-full h-10 w-10 border-b-2 border-indigo-600 mx-auto mb-3"></div>
+    <p class="text-gray-500">불러오는 중...</p>
+  </div>
+
+  <!-- 오류 -->
+  <div id="error" class="hidden max-w-lg w-full bg-white rounded-2xl shadow-lg p-8 text-center">
+    <div class="text-5xl mb-4">⚠️</div>
+    <h2 class="text-xl font-bold text-gray-800 mb-2" id="error-title">유효하지 않은 링크입니다</h2>
+    <p class="text-gray-500 text-sm" id="error-msg">링크가 만료되었거나 잘못된 접근입니다.<br>채용 담당자에게 다시 요청해주세요.</p>
+  </div>
+
+  <!-- 메인 카드 -->
+  <div id="main" class="hidden max-w-lg w-full bg-white rounded-2xl shadow-lg overflow-hidden">
+
+    <!-- 헤더 -->
+    <div class="bg-indigo-600 px-6 py-5 text-white">
+      <p class="text-indigo-200 text-sm mb-1">포지션</p>
+      <h1 class="text-xl font-bold" id="position-name"></h1>
+      <p class="text-indigo-200 text-sm mt-1" id="round-label"></p>
+    </div>
+
+    <!-- 본문 -->
+    <div class="px-6 py-5">
+      <p class="text-gray-700 font-medium mb-1">
+        안녕하세요, <span id="interviewer-name" class="text-indigo-600 font-bold"></span>님
+      </p>
+      <p class="text-gray-500 text-sm mb-5">
+        날짜별로 참석 가능한 <strong>시간대를 모두</strong> 선택해 주세요.
+      </p>
+
+      <!-- 날짜별 타임슬롯 목록 -->
+      <div id="dates-list" class="space-y-4 mb-6"></div>
+
+      <!-- 날짜 없음 안내 -->
+      <div id="no-dates-msg" class="hidden text-center text-gray-400 text-sm py-4">
+        제안된 날짜가 없습니다.
+      </div>
+
+      <!-- 제출 버튼 -->
+      <button id="submit-btn"
+        class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-3 rounded-xl transition-colors duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
+        onclick="submitAvailability()">
+        가능한 일정 제출하기
+      </button>
+    </div>
+  </div>
+
+  <!-- 완료 카드 -->
+  <div id="done" class="hidden max-w-lg w-full bg-white rounded-2xl shadow-lg p-8 text-center">
+    <div class="text-5xl mb-4">✅</div>
+    <h2 class="text-xl font-bold text-gray-800 mb-2">응답이 저장되었습니다!</h2>
+    <p class="text-gray-500 text-sm mb-4">선택하신 일정이 채용 담당자에게 전달되었습니다.</p>
+    <div id="done-summary" class="bg-indigo-50 rounded-xl p-4 text-left text-sm text-indigo-700 mb-4 space-y-2"></div>
+    <button onclick="showMain()" class="text-indigo-600 text-sm underline">다시 수정하기</button>
+  </div>
+
+<script>
+  // ── Firebase 초기화 ──────────────────────────────────────────
+  firebase.initializeApp(FIREBASE_CONFIG);
+  const db = firebase.firestore();
+
+  // ── URL 파라미터 ─────────────────────────────────────────────
+  const params      = new URLSearchParams(window.location.search);
+  const requestId   = params.get('req');
+  const encodedEmail = params.get('ei');
+
+  let interviewerEmail = '';
+  let requestData      = null;
+  let existingResponse = null;
+  let isDemoMode       = false;
+
+  // ── 타임슬롯 정의 (09:00 ~ 17:00 시작, 1시간 단위) ──────────
+  const TIME_SLOTS = [
+    '09:00', '10:00', '11:00', '12:00',
+    '13:00', '14:00', '15:00', '16:00', '17:00'
+  ];
+
+  // 선택 상태 저장: { 'YYYY-MM-DD': Set<'HH:MM'> }
+  const selectedSlots = {};
+
+  // ── 데모 샘플 데이터 ─────────────────────────────────────────
+  const DEMO_DATA = {
+    positionName : '프론트엔드 엔지니어',
+    candidateName: '김지원',
+    round        : 1,
+    proposedDates: ['2026-03-25', '2026-03-26', '2026-03-27', '2026-03-28'],
+    interviewers : [{ name: '홍길동', email: 'demo@example.com' }],
+    status       : 'collecting'
+  };
+
+  // ── 날짜 포맷 ────────────────────────────────────────────────
+  function formatDate(dateStr) {
+    const d    = new Date(dateStr + 'T00:00:00');
+    const days = ['일', '월', '화', '수', '목', '금', '토'];
+    return `${d.getMonth() + 1}월 ${d.getDate()}일 (${days[d.getDay()]})`;
+  }
+
+  // ── 화면 전환 ────────────────────────────────────────────────
+  function showError(title, msg) {
+    document.getElementById('loading').classList.add('hidden');
+    document.getElementById('error').classList.remove('hidden');
+    document.getElementById('error-title').textContent  = title;
+    document.getElementById('error-msg').innerHTML      = msg;
+  }
+
+  function showMain() {
+    ['loading', 'error', 'done'].forEach(id =>
+      document.getElementById(id).classList.add('hidden')
+    );
+    document.getElementById('main').classList.remove('hidden');
+  }
+
+  function showDone() {
+    document.getElementById('main').classList.add('hidden');
+    const el = document.getElementById('done-summary');
+
+    const entries = Object.entries(selectedSlots)
+      .filter(([, times]) => times.size > 0)
+      .sort(([a], [b]) => a.localeCompare(b));
+
+    if (entries.length === 0) {
+      el.innerHTML = '<p class="text-center text-gray-400">가능한 시간 없음으로 응답하셨습니다.</p>';
+    } else {
+      el.innerHTML = entries.map(([date, times]) => {
+        const sorted = [...times].sort();
+        return `
+          <div>
+            <p class="font-semibold mb-1">📅 ${formatDate(date)}</p>
+            <p class="pl-4">${sorted.map(t => `${t}~${nextHour(t)}`).join(' · ')}</p>
+          </div>`;
+      }).join('');
+    }
+
+    document.getElementById('done').classList.remove('hidden');
+  }
+
+  // 'HH:MM' → 한 시간 뒤 'HH:MM'
+  function nextHour(timeStr) {
+    const [h, m] = timeStr.split(':').map(Number);
+    return `${String(h + 1).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  }
+
+  // ── 날짜별 타임슬롯 카드 렌더링 ──────────────────────────────
+  function renderDates(proposedDates, preSelected = {}) {
+    const list = document.getElementById('dates-list');
+    list.innerHTML = '';
+
+    if (!proposedDates || proposedDates.length === 0) {
+      document.getElementById('no-dates-msg').classList.remove('hidden');
+      return;
+    }
+
+    proposedDates.forEach(date => {
+      // 선택 상태 초기화
+      selectedSlots[date] = new Set(preSelected[date] || []);
+
+      const card = document.createElement('div');
+      card.className = 'border border-gray-200 rounded-xl overflow-hidden';
+
+      // 날짜 헤더 + 전체선택 토글
+      card.innerHTML = `
+        <div class="flex items-center justify-between bg-gray-50 px-4 py-2 border-b border-gray-200">
+          <span class="font-semibold text-gray-700 text-sm">📅 ${formatDate(date)}</span>
+          <button
+            onclick="toggleAll('${date}', this)"
+            class="text-xs text-indigo-500 hover:text-indigo-700 font-medium transition-colors">
+            전체 선택
+          </button>
+        </div>
+        <div class="p-3 grid grid-cols-3 gap-2" id="slots-${date}"></div>
+      `;
+      list.appendChild(card);
+
+      // 타임슬롯 버튼 생성
+      const grid = card.querySelector(`#slots-${date}`);
+      TIME_SLOTS.forEach(time => {
+        const btn = document.createElement('button');
+        btn.className = `slot-btn border-2 border-gray-200 rounded-lg py-2 text-xs font-medium text-gray-600
+                         ${selectedSlots[date].has(time) ? 'selected' : ''}`;
+        btn.textContent = `${time}~${nextHour(time)}`;
+        btn.dataset.date = date;
+        btn.dataset.time = time;
+        btn.addEventListener('click', () => toggleSlot(date, time, btn, card));
+        grid.appendChild(btn);
+      });
+
+      // 전체선택 버튼 상태 업데이트
+      updateToggleAllBtn(date, card);
+    });
+  }
+
+  // ── 슬롯 개별 토글 ───────────────────────────────────────────
+  function toggleSlot(date, time, btn, card) {
+    if (selectedSlots[date].has(time)) {
+      selectedSlots[date].delete(time);
+      btn.classList.remove('selected');
+    } else {
+      selectedSlots[date].add(time);
+      btn.classList.add('selected');
+    }
+    updateToggleAllBtn(date, card);
+  }
+
+  // ── 전체 선택/해제 ───────────────────────────────────────────
+  function toggleAll(date, btn) {
+    const card     = btn.closest('.border.border-gray-200');
+    const allBtns  = card.querySelectorAll('.slot-btn');
+    const allSelected = [...allBtns].every(b => b.classList.contains('selected'));
+
+    allBtns.forEach(b => {
+      if (allSelected) {
+        b.classList.remove('selected');
+        selectedSlots[date].delete(b.dataset.time);
+      } else {
+        b.classList.add('selected');
+        selectedSlots[date].add(b.dataset.time);
+      }
+    });
+
+    updateToggleAllBtn(date, card);
+  }
+
+  function updateToggleAllBtn(date, card) {
+    const allBtns    = card.querySelectorAll('.slot-btn');
+    const toggleBtn  = card.querySelector('button[onclick^="toggleAll"]');
+    const allSelected = [...allBtns].every(b => b.classList.contains('selected'));
+    toggleBtn.textContent = allSelected ? '전체 해제' : '전체 선택';
+  }
+
+  // ── 데모 배너 삽입 ───────────────────────────────────────────
+  function injectDemoBanner() {
+    const header = document.querySelector('#main .bg-indigo-600');
+    if (!header) return;
+    const banner       = document.createElement('div');
+    banner.className   = 'bg-yellow-400 text-yellow-900 text-xs font-semibold text-center py-1 px-3';
+    banner.textContent = '👀 미리보기 모드 — 실제 데이터가 저장되지 않습니다';
+    header.parentNode.insertBefore(banner, header);
+  }
+
+  // ── 데모 모드 실행 ───────────────────────────────────────────
+  function showDemo() {
+    isDemoMode    = true;
+    requestData   = DEMO_DATA;
+    interviewerEmail = DEMO_DATA.interviewers[0].email;
+
+    document.getElementById('position-name').textContent = requestData.positionName;
+    document.getElementById('round-label').textContent   =
+      `${requestData.round}차 인터뷰 · ${requestData.candidateName} 님`;
+    document.getElementById('interviewer-name').textContent =
+      requestData.interviewers[0].name;
+
+    renderDates(requestData.proposedDates);
+    document.getElementById('loading').classList.add('hidden');
+    document.getElementById('main').classList.remove('hidden');
+    injectDemoBanner();
+  }
+
+  // ── 초기화 ───────────────────────────────────────────────────
+  async function init() {
+    if (!requestId || !encodedEmail) {
+      showDemo();
+      return;
+    }
+
+    try {
+      interviewerEmail = atob(encodedEmail);
+    } catch (e) {
+      showError('유효하지 않은 링크입니다', '링크 정보가 올바르지 않습니다.');
+      return;
+    }
+
+    try {
+      const reqDoc = await db.collection('scheduling_requests').doc(requestId).get();
+      if (!reqDoc.exists) {
+        showError('존재하지 않는 요청입니다', '이미 삭제되었거나 잘못된 링크입니다.');
+        return;
+      }
+      requestData = reqDoc.data();
+
+      const interviewer = requestData.interviewers.find(i => i.email === interviewerEmail);
+      if (!interviewer) {
+        showError('권한이 없습니다', '이 링크는 귀하에게 발송된 링크가 아닙니다.<br>채용 담당자에게 문의해주세요.');
+        return;
+      }
+
+      document.getElementById('position-name').textContent = requestData.positionName || '-';
+      document.getElementById('round-label').textContent   =
+        `${requestData.round}차 인터뷰 · ${requestData.candidateName || '후보자'} 님`;
+      document.getElementById('interviewer-name').textContent = interviewer.name;
+
+      // 기존 응답 확인 → preSelected 복원
+      let preSelected = {};
+      const responseDoc = await db.collection('availability_responses')
+        .doc(requestId).collection('responses').doc(interviewerEmail).get();
+
+      if (responseDoc.exists) {
+        existingResponse = responseDoc.data();
+        // selectedSlots 형식: { 'YYYY-MM-DD': ['HH:MM', ...] }
+        preSelected = existingResponse.selectedSlots || {};
+        document.getElementById('submit-btn').textContent = '수정하여 다시 제출하기';
+      }
+
+      renderDates(requestData.proposedDates, preSelected);
+      showMain();
+    } catch (err) {
+      console.error(err);
+      showError('오류가 발생했습니다', '잠시 후 다시 시도해주세요.<br>' + err.message);
+    }
+  }
+
+  // ── 제출 ─────────────────────────────────────────────────────
+  async function submitAvailability() {
+    const btn = document.getElementById('submit-btn');
+    btn.disabled    = true;
+    btn.textContent = '저장 중...';
+
+    // 데모 모드: Firebase 저장 없이 완료 처리
+    if (isDemoMode) {
+      setTimeout(() => showDone(), 500);
+      return;
+    }
+
+    // selectedSlots → 직렬화 { date: [time, ...] }
+    const payload = {};
+    Object.entries(selectedSlots).forEach(([date, timesSet]) => {
+      payload[date] = [...timesSet].sort();
+    });
+
+    try {
+      await db.collection('availability_responses')
+        .doc(requestId).collection('responses').doc(interviewerEmail).set({
+          interviewerName: requestData.interviewers.find(i => i.email === interviewerEmail)?.name || '',
+          selectedSlots  : payload,
+          respondedAt    : firebase.firestore.FieldValue.serverTimestamp()
+        });
+
+      // 전원 응답 완료 시 status → 'collected'
+      const responsesSnap = await db.collection('availability_responses')
+        .doc(requestId).collection('responses').get();
+      if (responsesSnap.size >= requestData.interviewers.length) {
+        await db.collection('scheduling_requests').doc(requestId).update({ status: 'collected' });
+      }
+
+      showDone();
+    } catch (err) {
+      console.error(err);
+      btn.disabled    = false;
+      btn.textContent = existingResponse ? '수정하여 다시 제출하기' : '가능한 일정 제출하기';
+      alert('저장 중 오류가 발생했습니다: ' + err.message);
+    }
+  }
+
+  init();
+</script>
+</body>
+</html>

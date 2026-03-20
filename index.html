@@ -1,0 +1,840 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>채용 인터뷰 관리</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Firebase SDK -->
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+  <!-- Google API -->
+  <script src="https://apis.google.com/js/api.js"></script>
+  <script src="https://accounts.google.com/gsi/client"></script>
+  <!-- App Config -->
+  <script src="config.js"></script>
+  <style>
+    .tab-btn.active { border-bottom: 2px solid #4F46E5; color: #4F46E5; font-weight: 600; }
+    .status-badge { font-size: 11px; padding: 2px 8px; border-radius: 9999px; font-weight: 600; }
+    .kanban-col { min-height: 200px; }
+    .slot-pill { cursor: pointer; transition: all 0.1s; }
+    .slot-pill.selected { background: #4F46E5; color: #fff; border-color: #4F46E5; }
+    .slot-pill:not(.selected):hover { border-color: #818CF8; color: #4F46E5; }
+    .date-tag { display: inline-flex; align-items: center; gap: 4px; background: #EEF2FF;
+                color: #4338CA; border-radius: 9999px; padding: 3px 10px 3px 12px;
+                font-size: 13px; font-weight: 500; }
+  </style>
+</head>
+<body class="bg-gray-100 min-h-screen">
+
+  <!-- ───────── 헤더 ───────── -->
+  <header class="bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between sticky top-0 z-30">
+    <div class="flex items-center gap-3">
+      <span class="text-2xl">📋</span>
+      <h1 class="text-lg font-bold text-gray-800">채용 인터뷰 관리</h1>
+    </div>
+    <div class="flex items-center gap-2">
+      <!-- Slack 토큰 설정 -->
+      <button onclick="openSlackSetting()"
+        class="text-sm text-gray-500 hover:text-gray-800 border border-gray-300 rounded-lg px-3 py-1.5 flex items-center gap-1 transition-colors">
+        <span>⚙️</span> Slack 설정
+      </button>
+      <!-- Google Calendar 연결 -->
+      <button id="gcal-btn" onclick="connectGoogleCalendar()"
+        class="text-sm text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg px-3 py-1.5 flex items-center gap-1 transition-colors">
+        📅 Google Calendar 연결
+      </button>
+    </div>
+  </header>
+
+  <!-- ───────── 탭 ───────── -->
+  <div class="bg-white border-b border-gray-200 px-6">
+    <div class="flex gap-6 max-w-6xl mx-auto">
+      <button class="tab-btn active py-3 text-sm transition-colors" onclick="switchTab('scheduling')" id="tab-scheduling">
+        일정 조율
+      </button>
+      <button class="tab-btn py-3 text-sm text-gray-500 transition-colors" onclick="switchTab('board')" id="tab-board">
+        인터뷰 현황판
+      </button>
+    </div>
+  </div>
+
+  <!-- ───────── 탭 1: 일정 조율 ───────── -->
+  <div id="page-scheduling" class="max-w-6xl mx-auto px-4 py-6">
+    <div class="flex items-center justify-between mb-4">
+      <h2 class="text-base font-semibold text-gray-700">일정 조율 요청 목록</h2>
+      <button onclick="openNewRequestModal()"
+        class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium px-4 py-2 rounded-xl transition-colors flex items-center gap-2">
+        <span class="text-lg leading-none">+</span> 새 일정 조율 요청
+      </button>
+    </div>
+    <!-- 요청 카드 목록 (실시간) -->
+    <div id="requests-list" class="space-y-3">
+      <div class="text-center text-gray-400 text-sm py-10" id="requests-empty">
+        아직 일정 조율 요청이 없습니다.<br>
+        <span class="text-indigo-500 cursor-pointer" onclick="openNewRequestModal()">+ 새 요청 만들기</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ───────── 탭 2: 현황판 ───────── -->
+  <div id="page-board" class="hidden max-w-6xl mx-auto px-4 py-6">
+    <h2 class="text-base font-semibold text-gray-700 mb-4">인터뷰 현황판</h2>
+    <div class="grid grid-cols-4 gap-4">
+      <div class="bg-gray-50 rounded-2xl p-4 kanban-col">
+        <p class="text-xs font-bold text-gray-500 uppercase tracking-wide mb-3">일정 조율 중</p>
+        <div id="col-scheduling" class="space-y-2"></div>
+      </div>
+      <div class="bg-blue-50 rounded-2xl p-4 kanban-col">
+        <p class="text-xs font-bold text-blue-400 uppercase tracking-wide mb-3">1차 완료</p>
+        <div id="col-round1" class="space-y-2"></div>
+      </div>
+      <div class="bg-purple-50 rounded-2xl p-4 kanban-col">
+        <p class="text-xs font-bold text-purple-400 uppercase tracking-wide mb-3">2차 완료</p>
+        <div id="col-round2" class="space-y-2"></div>
+      </div>
+      <div class="bg-green-50 rounded-2xl p-4 kanban-col">
+        <p class="text-xs font-bold text-green-500 uppercase tracking-wide mb-3">3차 완료</p>
+        <div id="col-round3" class="space-y-2"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════════════════════════════════════
+       모달: 새 일정 조율 요청
+  ════════════════════════════════════════ -->
+  <div id="modal-new-request" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div class="absolute inset-0 bg-black/40" onclick="closeNewRequestModal()"></div>
+    <div class="relative bg-white rounded-2xl shadow-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto">
+
+      <!-- 모달 헤더 -->
+      <div class="sticky top-0 bg-white border-b border-gray-100 px-6 py-4 flex items-center justify-between rounded-t-2xl z-10">
+        <h3 class="text-base font-bold text-gray-800">새 일정 조율 요청</h3>
+        <button onclick="closeNewRequestModal()" class="text-gray-400 hover:text-gray-600 text-xl leading-none">&times;</button>
+      </div>
+
+      <div class="px-6 py-5 space-y-5">
+
+        <!-- 포지션 / 후보자 / 차수 -->
+        <div class="grid grid-cols-2 gap-4">
+          <div>
+            <label class="block text-xs font-semibold text-gray-600 mb-1">포지션명 <span class="text-red-500">*</span></label>
+            <input id="inp-position" type="text" placeholder="예) 프론트엔드 엔지니어"
+              class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400">
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-gray-600 mb-1">후보자명 <span class="text-red-500">*</span></label>
+            <input id="inp-candidate" type="text" placeholder="예) 김지원"
+              class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400">
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-gray-600 mb-1">인터뷰 차수 <span class="text-red-500">*</span></label>
+          <div class="flex gap-3">
+            <label class="flex items-center gap-1 cursor-pointer text-sm">
+              <input type="radio" name="round" value="1" checked> 1차
+            </label>
+            <label class="flex items-center gap-1 cursor-pointer text-sm">
+              <input type="radio" name="round" value="2"> 2차
+            </label>
+            <label class="flex items-center gap-1 cursor-pointer text-sm">
+              <input type="radio" name="round" value="3"> 3차
+            </label>
+          </div>
+        </div>
+
+        <!-- ★ 날짜 피커 -->
+        <div>
+          <label class="block text-xs font-semibold text-gray-600 mb-2">
+            제안 날짜 <span class="text-red-500">*</span>
+            <span class="text-gray-400 font-normal ml-1">(가능 날짜를 모두 추가하세요)</span>
+          </label>
+          <div class="flex gap-2 mb-2">
+            <input id="inp-date-picker" type="date"
+              class="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400">
+            <button onclick="addProposedDate()"
+              class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors whitespace-nowrap">
+              + 추가
+            </button>
+          </div>
+          <!-- 추가된 날짜 태그 목록 -->
+          <div id="proposed-dates-tags" class="flex flex-wrap gap-2 min-h-[28px]">
+            <span class="text-gray-400 text-xs self-center" id="dates-empty-hint">날짜를 추가해주세요</span>
+          </div>
+        </div>
+
+        <!-- 인터뷰어 목록 -->
+        <div>
+          <label class="block text-xs font-semibold text-gray-600 mb-2">
+            인터뷰어 <span class="text-red-500">*</span>
+          </label>
+          <div id="interviewers-list" class="space-y-2">
+            <!-- JS로 행 추가 -->
+          </div>
+          <button onclick="addInterviewerRow()"
+            class="mt-2 text-indigo-600 text-sm hover:text-indigo-800 flex items-center gap-1">
+            <span>+</span> 인터뷰어 추가
+          </button>
+        </div>
+
+        <!-- Slack 단체 DM 채널 ID (선택) -->
+        <div>
+          <label class="block text-xs font-semibold text-gray-600 mb-1">
+            Slack 단체 DM 채널 ID
+            <span class="text-gray-400 font-normal ml-1">(공통 일정 더블체크용, 선택)</span>
+          </label>
+          <input id="inp-slack-channel" type="text" placeholder="예) C0123456789"
+            class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400">
+        </div>
+      </div>
+
+      <!-- 모달 하단 버튼 -->
+      <div class="px-6 pb-6 flex justify-end gap-3">
+        <button onclick="closeNewRequestModal()"
+          class="border border-gray-300 text-gray-600 text-sm px-5 py-2.5 rounded-xl hover:bg-gray-50 transition-colors">
+          취소
+        </button>
+        <button onclick="submitNewRequest()"
+          class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition-colors">
+          요청 생성 + Slack DM 발송
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════════════════════════════════════
+       모달: 공통 가능 슬롯 확인 + 최종 확정
+  ════════════════════════════════════════ -->
+  <div id="modal-confirm" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div class="absolute inset-0 bg-black/40" onclick="closeConfirmModal()"></div>
+    <div class="relative bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[85vh] overflow-y-auto">
+      <div class="sticky top-0 bg-white border-b border-gray-100 px-6 py-4 flex items-center justify-between rounded-t-2xl z-10">
+        <h3 class="text-base font-bold text-gray-800" id="confirm-modal-title">공통 가능 일정</h3>
+        <button onclick="closeConfirmModal()" class="text-gray-400 hover:text-gray-600 text-xl leading-none">&times;</button>
+      </div>
+      <div class="px-6 py-5">
+        <p class="text-sm text-gray-500 mb-4">모든 인터뷰어가 공통으로 가능한 시간대입니다.<br>후보자와 조율 후 최종 일정을 선택해 확정하세요.</p>
+        <div id="common-slots-list" class="space-y-2 mb-6"></div>
+        <p class="text-xs text-gray-400 mb-1" id="confirm-note"></p>
+      </div>
+      <div class="px-6 pb-6 flex justify-end gap-3">
+        <button onclick="closeConfirmModal()"
+          class="border border-gray-300 text-gray-600 text-sm px-5 py-2.5 rounded-xl hover:bg-gray-50 transition-colors">
+          닫기
+        </button>
+        <button id="confirm-action-btn" onclick="confirmSchedule()"
+          class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition-colors disabled:opacity-50">
+          📅 선택한 일정 확정 + 캘린더 초대
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════════════════════════════════════
+       모달: 결과 입력 (현황판)
+  ════════════════════════════════════════ -->
+  <div id="modal-result" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div class="absolute inset-0 bg-black/40" onclick="closeResultModal()"></div>
+    <div class="relative bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6">
+      <h3 class="text-base font-bold text-gray-800 mb-4" id="result-modal-title">인터뷰 결과 입력</h3>
+      <div class="flex gap-3 mb-6">
+        <button onclick="setResult('pass')"
+          class="result-opt flex-1 border-2 border-gray-200 rounded-xl py-3 text-sm font-semibold text-gray-600 hover:border-green-400 hover:text-green-600 transition-colors"
+          data-val="pass">✅ 합격</button>
+        <button onclick="setResult('fail')"
+          class="result-opt flex-1 border-2 border-gray-200 rounded-xl py-3 text-sm font-semibold text-gray-600 hover:border-red-400 hover:text-red-600 transition-colors"
+          data-val="fail">❌ 불합격</button>
+        <button onclick="setResult('pending')"
+          class="result-opt flex-1 border-2 border-gray-200 rounded-xl py-3 text-sm font-semibold text-gray-600 hover:border-yellow-400 hover:text-yellow-600 transition-colors"
+          data-val="pending">⏳ 보류</button>
+      </div>
+      <div class="flex justify-end gap-2">
+        <button onclick="closeResultModal()"
+          class="border border-gray-300 text-gray-600 text-sm px-4 py-2 rounded-xl hover:bg-gray-50">취소</button>
+        <button onclick="saveResult()"
+          class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold px-4 py-2 rounded-xl">저장</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════════════════════════════════════
+       모달: Slack 토큰 설정
+  ════════════════════════════════════════ -->
+  <div id="modal-slack" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div class="absolute inset-0 bg-black/40" onclick="closeSlackSetting()"></div>
+    <div class="relative bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6">
+      <h3 class="text-base font-bold text-gray-800 mb-3">Slack Bot Token 설정</h3>
+      <p class="text-xs text-gray-500 mb-4">토큰은 브라우저 로컬에만 저장되며, GitHub에 업로드되지 않습니다.</p>
+      <input id="inp-slack-token" type="password" placeholder="xoxb-..."
+        class="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400 mb-4">
+      <div class="flex justify-end gap-2">
+        <button onclick="closeSlackSetting()"
+          class="border border-gray-300 text-gray-600 text-sm px-4 py-2 rounded-xl hover:bg-gray-50">취소</button>
+        <button onclick="saveSlackToken()"
+          class="bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold px-4 py-2 rounded-xl">저장</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+// ════════════════════════════════════════════
+// 초기화
+// ════════════════════════════════════════════
+firebase.initializeApp(FIREBASE_CONFIG);
+const db = firebase.firestore();
+
+const TIME_SLOTS = ['09:00','10:00','11:00','12:00','13:00','14:00','15:00','16:00','17:00'];
+
+let googleAccessToken = null;
+let currentConfirmReqId = null;
+let currentConfirmReqData = null;
+let currentConfirmResponses = null;
+let selectedConfirmSlot = null;
+let currentResultReqId = null;
+let currentResultVal = null;
+
+// 날짜 추가 목록
+let proposedDatesList = [];
+
+// ════════════════════════════════════════════
+// 탭 전환
+// ════════════════════════════════════════════
+function switchTab(tab) {
+  document.getElementById('page-scheduling').classList.toggle('hidden', tab !== 'scheduling');
+  document.getElementById('page-board').classList.toggle('hidden', tab !== 'board');
+  document.getElementById('tab-scheduling').classList.toggle('active', tab === 'scheduling');
+  document.getElementById('tab-board').classList.toggle('active', tab === 'board');
+  document.getElementById('tab-scheduling').classList.toggle('text-gray-500', tab !== 'scheduling');
+  document.getElementById('tab-board').classList.toggle('text-gray-500', tab === 'scheduling');
+}
+
+// ════════════════════════════════════════════
+// 유틸
+// ════════════════════════════════════════════
+function formatDate(d) {
+  const date = new Date(d + 'T00:00:00');
+  const days = ['일','월','화','수','목','금','토'];
+  return `${date.getMonth()+1}월 ${date.getDate()}일 (${days[date.getDay()]})`;
+}
+function nextHour(t) {
+  const [h] = t.split(':').map(Number);
+  return `${String(h+1).padStart(2,'0')}:00`;
+}
+function statusLabel(s) {
+  const map = { collecting:'응답 수집 중', collected:'집계 완료', confirmed:'일정 확정', completed:'완료' };
+  return map[s] || s;
+}
+function statusColor(s) {
+  const map = { collecting:'bg-yellow-100 text-yellow-700', collected:'bg-blue-100 text-blue-700',
+                confirmed:'bg-green-100 text-green-700', completed:'bg-gray-200 text-gray-500' };
+  return map[s] || 'bg-gray-100 text-gray-500';
+}
+function resultBadge(r) {
+  if (!r || r === 'pending') return '<span class="status-badge bg-yellow-100 text-yellow-700">⏳ 보류</span>';
+  if (r === 'pass') return '<span class="status-badge bg-green-100 text-green-700">✅ 합격</span>';
+  if (r === 'fail') return '<span class="status-badge bg-red-100 text-red-700">❌ 불합격</span>';
+  return '';
+}
+
+// ════════════════════════════════════════════
+// ★ 날짜 피커 관련
+// ════════════════════════════════════════════
+function addProposedDate() {
+  const inp = document.getElementById('inp-date-picker');
+  const val = inp.value;
+  if (!val) { alert('날짜를 선택해주세요.'); return; }
+  if (proposedDatesList.includes(val)) { alert('이미 추가된 날짜입니다.'); return; }
+  proposedDatesList.push(val);
+  proposedDatesList.sort();
+  inp.value = '';
+  renderDateTags();
+}
+
+function removeProposedDate(dateStr) {
+  proposedDatesList = proposedDatesList.filter(d => d !== dateStr);
+  renderDateTags();
+}
+
+function renderDateTags() {
+  const container = document.getElementById('proposed-dates-tags');
+  const hint = document.getElementById('dates-empty-hint');
+  if (proposedDatesList.length === 0) {
+    container.innerHTML = '';
+    container.appendChild(hint || (() => {
+      const s = document.createElement('span');
+      s.id = 'dates-empty-hint';
+      s.className = 'text-gray-400 text-xs self-center';
+      s.textContent = '날짜를 추가해주세요';
+      return s;
+    })());
+    return;
+  }
+  container.innerHTML = proposedDatesList.map(d => `
+    <span class="date-tag">
+      ${formatDate(d)}
+      <button onclick="removeProposedDate('${d}')"
+        class="text-indigo-400 hover:text-red-500 text-base leading-none ml-1 transition-colors">&times;</button>
+    </span>
+  `).join('');
+}
+
+// Enter 키로 날짜 추가
+document.getElementById('inp-date-picker')?.addEventListener('keydown', e => {
+  if (e.key === 'Enter') addProposedDate();
+});
+
+// ════════════════════════════════════════════
+// 인터뷰어 행 관리
+// ════════════════════════════════════════════
+let interviewerRowId = 0;
+
+function addInterviewerRow() {
+  const id = ++interviewerRowId;
+  const row = document.createElement('div');
+  row.id = `interviewer-row-${id}`;
+  row.className = 'flex gap-2 items-start';
+  row.innerHTML = `
+    <input type="text" placeholder="이름" data-field="name"
+      class="w-24 border border-gray-300 rounded-lg px-2 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400">
+    <input type="email" placeholder="이메일" data-field="email"
+      class="flex-1 border border-gray-300 rounded-lg px-2 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400">
+    <input type="text" placeholder="Slack User ID" data-field="slackUserId"
+      class="w-32 border border-gray-300 rounded-lg px-2 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400">
+    <button onclick="removeInterviewerRow(${id})"
+      class="text-gray-300 hover:text-red-400 text-xl leading-none mt-2 transition-colors">&times;</button>
+  `;
+  document.getElementById('interviewers-list').appendChild(row);
+}
+
+function removeInterviewerRow(id) {
+  document.getElementById(`interviewer-row-${id}`)?.remove();
+}
+
+function getInterviewers() {
+  const rows = document.querySelectorAll('#interviewers-list > div');
+  return Array.from(rows).map(row => ({
+    name:        row.querySelector('[data-field="name"]')?.value.trim() || '',
+    email:       row.querySelector('[data-field="email"]')?.value.trim() || '',
+    slackUserId: row.querySelector('[data-field="slackUserId"]')?.value.trim() || ''
+  })).filter(i => i.email);
+}
+
+// ════════════════════════════════════════════
+// 모달 열기/닫기
+// ════════════════════════════════════════════
+function openNewRequestModal() {
+  proposedDatesList = [];
+  document.getElementById('inp-position').value = '';
+  document.getElementById('inp-candidate').value = '';
+  document.getElementById('inp-slack-channel').value = '';
+  document.getElementById('interviewers-list').innerHTML = '';
+  document.getElementById('proposed-dates-tags').innerHTML =
+    '<span id="dates-empty-hint" class="text-gray-400 text-xs self-center">날짜를 추가해주세요</span>';
+  interviewerRowId = 0;
+  addInterviewerRow();
+  document.getElementById('modal-new-request').classList.remove('hidden');
+}
+function closeNewRequestModal() { document.getElementById('modal-new-request').classList.add('hidden'); }
+function closeConfirmModal()    { document.getElementById('modal-confirm').classList.add('hidden'); }
+function closeResultModal()     { document.getElementById('modal-result').classList.add('hidden'); }
+function openSlackSetting() {
+  document.getElementById('inp-slack-token').value = localStorage.getItem('slackBotToken') || '';
+  document.getElementById('modal-slack').classList.remove('hidden');
+}
+function closeSlackSetting() { document.getElementById('modal-slack').classList.add('hidden'); }
+
+// ════════════════════════════════════════════
+// Slack 설정 저장
+// ════════════════════════════════════════════
+function saveSlackToken() {
+  const t = document.getElementById('inp-slack-token').value.trim();
+  if (t) { localStorage.setItem('slackBotToken', t); alert('Slack 토큰이 저장되었습니다.'); }
+  closeSlackSetting();
+}
+
+// ════════════════════════════════════════════
+// 요청 생성 + Slack DM 발송
+// ════════════════════════════════════════════
+async function submitNewRequest() {
+  const positionName  = document.getElementById('inp-position').value.trim();
+  const candidateName = document.getElementById('inp-candidate').value.trim();
+  const round         = parseInt(document.querySelector('input[name="round"]:checked').value);
+  const slackChannel  = document.getElementById('inp-slack-channel').value.trim();
+  const interviewers  = getInterviewers();
+
+  if (!positionName || !candidateName) { alert('포지션명과 후보자명을 입력해주세요.'); return; }
+  if (proposedDatesList.length === 0)  { alert('날짜를 최소 1개 이상 추가해주세요.'); return; }
+  if (interviewers.length === 0)       { alert('인터뷰어 이메일을 최소 1개 이상 입력해주세요.'); return; }
+
+  const btn = document.querySelector('#modal-new-request button[onclick="submitNewRequest()"]');
+  btn.disabled = true; btn.textContent = '저장 중...';
+
+  try {
+    const docRef = await db.collection('scheduling_requests').add({
+      positionName, candidateName, round,
+      proposedDates: proposedDatesList,
+      interviewers,
+      slackGroupDmChannelId: slackChannel,
+      status: 'collecting',
+      confirmedSlot: null,
+      result: null,
+      createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+
+    // Slack DM 발송 (토큰 있을 경우에만)
+    await sendSlackDMs(docRef.id, { positionName, candidateName, round, interviewers });
+
+    closeNewRequestModal();
+    alert(`요청이 생성되었습니다!\n요청 ID: ${docRef.id}`);
+  } catch (err) {
+    console.error(err);
+    alert('저장 오류: ' + err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '요청 생성 + Slack DM 발송';
+  }
+}
+
+// ════════════════════════════════════════════
+// Slack DM 발송
+// ════════════════════════════════════════════
+async function sendSlackDMs(requestId, { positionName, candidateName, round, interviewers }) {
+  const token = localStorage.getItem('slackBotToken');
+  if (!token) return; // 토큰 없으면 스킵
+
+  const base = APP_BASE_URL || (window.location.origin + window.location.pathname.replace(/\/[^/]*$/, ''));
+  const errors = [];
+
+  for (const iv of interviewers) {
+    if (!iv.slackUserId) continue;
+    const link = `${base}/schedule.html?req=${requestId}&ei=${btoa(iv.email)}`;
+    const text = `안녕하세요, ${iv.name}님 :wave:\n*[${positionName}]* ${round}차 인터뷰 일정 조율 요청입니다.\n아래 링크에서 가능하신 날짜와 시간대를 선택해주세요.\n${link}`;
+    try {
+      const res = await fetch('https://slack.com/api/chat.postMessage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+        body: JSON.stringify({ channel: iv.slackUserId, text })
+      });
+      const data = await res.json();
+      if (!data.ok) errors.push(`${iv.name}: ${data.error}`);
+    } catch (e) { errors.push(`${iv.name}: 네트워크 오류`); }
+  }
+
+  if (errors.length > 0) {
+    console.warn('Slack DM 일부 실패:', errors);
+    alert('일부 Slack DM 발송 실패:\n' + errors.join('\n'));
+  }
+}
+
+// ════════════════════════════════════════════
+// 공통 슬롯 집계
+// ════════════════════════════════════════════
+function getCommonSlots(request, responses) {
+  const allEmails = request.interviewers.map(i => i.email);
+  const result = [];
+  for (const date of request.proposedDates) {
+    const timeSets = allEmails.map(email =>
+      new Set(responses[email]?.selectedSlots?.[date] || [])
+    );
+    const commonTimes = TIME_SLOTS.filter(t => timeSets.every(s => s.has(t)));
+    commonTimes.forEach(time => result.push({ date, time }));
+  }
+  return result;
+}
+
+// ════════════════════════════════════════════
+// 공통 일정 모달 열기
+// ════════════════════════════════════════════
+async function openCommonSlotsModal(reqId, reqData) {
+  currentConfirmReqId   = reqId;
+  currentConfirmReqData = reqData;
+  selectedConfirmSlot   = null;
+
+  // 응답 수집
+  const snap = await db.collection('availability_responses').doc(reqId).collection('responses').get();
+  const responses = {};
+  snap.forEach(d => { responses[d.id] = d.data(); });
+  currentConfirmResponses = responses;
+
+  const commonSlots = getCommonSlots(reqData, responses);
+  const listEl = document.getElementById('common-slots-list');
+  listEl.innerHTML = '';
+
+  document.getElementById('confirm-modal-title').textContent =
+    `공통 가능 일정 — ${reqData.positionName} / ${reqData.candidateName} (${reqData.round}차)`;
+
+  if (commonSlots.length === 0) {
+    listEl.innerHTML = '<p class="text-sm text-gray-400 text-center py-4">공통으로 가능한 시간대가 없습니다.</p>';
+    document.getElementById('confirm-action-btn').disabled = true;
+  } else {
+    // 날짜별로 그룹핑
+    const grouped = {};
+    commonSlots.forEach(({ date, time }) => {
+      if (!grouped[date]) grouped[date] = [];
+      grouped[date].push(time);
+    });
+
+    Object.entries(grouped).sort(([a],[b]) => a.localeCompare(b)).forEach(([date, times]) => {
+      const card = document.createElement('div');
+      card.className = 'border border-gray-200 rounded-xl overflow-hidden';
+      card.innerHTML = `
+        <div class="bg-gray-50 px-4 py-2 text-sm font-semibold text-gray-700 border-b border-gray-200">
+          📅 ${formatDate(date)}
+        </div>
+        <div class="p-3 flex flex-wrap gap-2">
+          ${times.map(t => `
+            <button class="slot-pill border-2 border-gray-200 rounded-lg px-3 py-1.5 text-xs font-medium text-gray-600"
+              data-date="${date}" data-time="${t}" onclick="selectConfirmSlot(this)">
+              ${t}~${nextHour(t)}
+            </button>
+          `).join('')}
+        </div>
+      `;
+      listEl.appendChild(card);
+    });
+
+    document.getElementById('confirm-action-btn').disabled = false;
+  }
+
+  document.getElementById('confirm-note').textContent = '슬랙 발송 및 캘린더 초대는 최종 일정 선택 후 진행됩니다.';
+  document.getElementById('modal-confirm').classList.remove('hidden');
+}
+
+function selectConfirmSlot(btn) {
+  document.querySelectorAll('#common-slots-list .slot-pill').forEach(b => b.classList.remove('selected'));
+  btn.classList.add('selected');
+  selectedConfirmSlot = { date: btn.dataset.date, time: btn.dataset.time };
+}
+
+// ════════════════════════════════════════════
+// 최종 확정 + Google Calendar 초대
+// ════════════════════════════════════════════
+async function confirmSchedule() {
+  if (!selectedConfirmSlot) { alert('확정할 시간대를 선택해주세요.'); return; }
+  if (!googleAccessToken)   { alert('먼저 Google Calendar를 연결해주세요. (헤더 버튼)'); return; }
+
+  const { date, time } = selectedConfirmSlot;
+  const req = currentConfirmReqData;
+
+  // Firestore 업데이트
+  await db.collection('scheduling_requests').doc(currentConfirmReqId).update({
+    status: 'confirmed',
+    confirmedSlot: { date, time }
+  });
+
+  // Google Calendar 이벤트 생성
+  const startDT = `${date}T${time}:00+09:00`;
+  const endDT   = `${date}T${nextHour(time)}:00+09:00`;
+  const event   = {
+    summary:     `[${req.round}차 인터뷰] ${req.candidateName} - ${req.positionName}`,
+    description: `후보자: ${req.candidateName}\n포지션: ${req.positionName}\n${req.round}차 인터뷰`,
+    start:       { dateTime: startDT, timeZone: 'Asia/Seoul' },
+    end:         { dateTime: endDT,   timeZone: 'Asia/Seoul' },
+    attendees:   req.interviewers.map(i => ({ email: i.email })),
+    conferenceData: undefined
+  };
+
+  try {
+    const res = await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=all', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${googleAccessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(event)
+    });
+    if (!res.ok) throw new Error((await res.json()).error?.message);
+    alert(`✅ 일정이 확정되었습니다!\n${formatDate(date)} ${time}~${nextHour(time)}\n\n인터뷰어들에게 Google Calendar 초대장이 발송되었습니다.`);
+    closeConfirmModal();
+  } catch (err) {
+    alert('캘린더 이벤트 생성 실패: ' + err.message);
+  }
+}
+
+// ════════════════════════════════════════════
+// Google Calendar 연결 (OAuth)
+// ════════════════════════════════════════════
+function connectGoogleCalendar() {
+  if (!GOOGLE_CLIENT_ID || GOOGLE_CLIENT_ID.includes('YOUR_')) {
+    alert('config.js에 GOOGLE_CLIENT_ID를 설정해주세요.');
+    return;
+  }
+  const client = google.accounts.oauth2.initTokenClient({
+    client_id: GOOGLE_CLIENT_ID,
+    scope: 'https://www.googleapis.com/auth/calendar.events',
+    callback: (tokenRes) => {
+      if (tokenRes.error) { alert('Google 인증 실패: ' + tokenRes.error); return; }
+      googleAccessToken = tokenRes.access_token;
+      document.getElementById('gcal-btn').textContent = '✅ Calendar 연결됨';
+      document.getElementById('gcal-btn').classList.replace('bg-indigo-600', 'bg-green-600');
+      document.getElementById('gcal-btn').classList.replace('hover:bg-indigo-700', 'hover:bg-green-700');
+    }
+  });
+  client.requestAccessToken();
+}
+
+// ════════════════════════════════════════════
+// 요청 카드 렌더링 (onSnapshot)
+// ════════════════════════════════════════════
+function renderRequestCard(doc) {
+  const d  = doc.data();
+  const id = doc.id;
+
+  // 응답 수 조회 (비동기)
+  let responseCountHtml = '<span class="text-gray-400 text-xs">응답 확인 중...</span>';
+
+  const card = document.createElement('div');
+  card.id = `req-card-${id}`;
+  card.className = 'bg-white rounded-2xl shadow-sm border border-gray-100 p-5';
+
+  const confirmedInfo = d.confirmedSlot
+    ? `<div class="mt-2 text-xs text-green-700 font-medium">
+         📅 확정: ${formatDate(d.confirmedSlot.date)} ${d.confirmedSlot.time}~${nextHour(d.confirmedSlot.time)}
+       </div>` : '';
+
+  card.innerHTML = `
+    <div class="flex items-start justify-between gap-4">
+      <div class="flex-1 min-w-0">
+        <div class="flex items-center gap-2 mb-1">
+          <span class="status-badge ${statusColor(d.status)}">${statusLabel(d.status)}</span>
+          <span class="text-xs text-gray-400">${d.round}차 인터뷰</span>
+        </div>
+        <h3 class="font-bold text-gray-800 truncate">${d.candidateName}</h3>
+        <p class="text-sm text-gray-500 truncate">${d.positionName}</p>
+        <p class="text-xs text-gray-400 mt-1">
+          제안 날짜: ${(d.proposedDates || []).map(formatDate).join(' · ')}
+        </p>
+        <div class="mt-1 text-xs text-gray-400">
+          인터뷰어: ${d.interviewers.map(i => i.name).join(', ')}
+        </div>
+        ${confirmedInfo}
+      </div>
+      <div class="flex flex-col gap-2 shrink-0">
+        <div id="resp-count-${id}" class="text-xs text-gray-400 text-right">응답 확인 중...</div>
+        ${actionButtons(id, d)}
+      </div>
+    </div>
+  `;
+
+  // 응답 수 비동기 업데이트
+  db.collection('availability_responses').doc(id).collection('responses').get().then(snap => {
+    const el = document.getElementById(`resp-count-${id}`);
+    if (el) el.textContent = `${snap.size} / ${d.interviewers.length}명 응답`;
+  });
+
+  return card;
+}
+
+function actionButtons(id, d) {
+  const base = `<button onclick="deleteRequest('${id}')"
+    class="text-xs text-red-400 hover:text-red-600 border border-red-200 rounded-lg px-3 py-1.5 transition-colors">
+    삭제
+  </button>`;
+
+  if (d.status === 'collecting' || d.status === 'collected') {
+    return `
+      ${base}
+      <button onclick="openCommonSlotsModal('${id}', ${JSON.stringify(d).replace(/"/g,"&quot;")})"
+        class="text-xs text-indigo-600 hover:text-indigo-800 border border-indigo-200 rounded-lg px-3 py-1.5 transition-colors">
+        공통 일정 보기
+      </button>
+    `;
+  }
+  if (d.status === 'confirmed') {
+    return `${base}
+      <button onclick="openCommonSlotsModal('${id}', ${JSON.stringify(d).replace(/"/g,"&quot;")})"
+        class="text-xs text-green-600 border border-green-200 rounded-lg px-3 py-1.5">
+        일정 재조정
+      </button>
+    `;
+  }
+  return base;
+}
+
+async function deleteRequest(id) {
+  if (!confirm('이 요청을 삭제하시겠습니까?')) return;
+  await db.collection('scheduling_requests').doc(id).delete();
+}
+
+// ════════════════════════════════════════════
+// 현황판 카드
+// ════════════════════════════════════════════
+function kanbanCard(id, d) {
+  const div = document.createElement('div');
+  div.className = 'bg-white rounded-xl p-3 shadow-sm border border-gray-100 cursor-pointer hover:shadow-md transition-shadow';
+  div.onclick = () => openResultModal(id, d);
+  div.innerHTML = `
+    <p class="font-semibold text-sm text-gray-800 truncate">${d.candidateName}</p>
+    <p class="text-xs text-gray-500 truncate">${d.positionName}</p>
+    ${d.confirmedSlot
+      ? `<p class="text-xs text-gray-400 mt-1">${formatDate(d.confirmedSlot.date)}</p>`
+      : ''}
+    <div class="mt-1">${resultBadge(d.result)}</div>
+  `;
+  return div;
+}
+
+function openResultModal(id, d) {
+  currentResultReqId = id;
+  currentResultVal   = d.result || null;
+  document.getElementById('result-modal-title').textContent =
+    `${d.candidateName} — ${d.round}차 인터뷰 결과`;
+  document.querySelectorAll('.result-opt').forEach(btn => {
+    btn.classList.toggle('border-indigo-500', btn.dataset.val === currentResultVal);
+    btn.classList.toggle('text-indigo-700', btn.dataset.val === currentResultVal);
+  });
+  document.getElementById('modal-result').classList.remove('hidden');
+}
+function setResult(val) {
+  currentResultVal = val;
+  document.querySelectorAll('.result-opt').forEach(btn => {
+    btn.classList.toggle('border-indigo-500', btn.dataset.val === val);
+    btn.classList.toggle('text-indigo-700',   btn.dataset.val === val);
+    btn.classList.toggle('border-gray-200',   btn.dataset.val !== val);
+    btn.classList.toggle('text-gray-600',     btn.dataset.val !== val);
+  });
+}
+async function saveResult() {
+  if (!currentResultReqId || !currentResultVal) { alert('결과를 선택해주세요.'); return; }
+  await db.collection('scheduling_requests').doc(currentResultReqId).update({
+    result: currentResultVal,
+    status: 'completed'
+  });
+  closeResultModal();
+}
+
+// ════════════════════════════════════════════
+// Firestore 실시간 구독
+// ════════════════════════════════════════════
+db.collection('scheduling_requests')
+  .orderBy('createdAt', 'desc')
+  .onSnapshot(snapshot => {
+    const listEl   = document.getElementById('requests-list');
+    const emptyEl  = document.getElementById('requests-empty');
+    const cols     = { scheduling: [], round1: [], round2: [], round3: [] };
+
+    // 기존 카드 제거 (empty 제외)
+    listEl.querySelectorAll('[id^="req-card-"]').forEach(el => el.remove());
+    ['col-scheduling','col-round1','col-round2','col-round3'].forEach(c => {
+      document.getElementById(c).innerHTML = '';
+    });
+
+    if (snapshot.empty) {
+      emptyEl.classList.remove('hidden');
+      return;
+    }
+    emptyEl.classList.add('hidden');
+
+    snapshot.forEach(doc => {
+      const d = doc.data();
+      // 탭 1 카드
+      listEl.appendChild(renderRequestCard(doc));
+
+      // 탭 2 칸반
+      const colId = d.status === 'completed'
+        ? (d.round === 1 ? 'col-round1' : d.round === 2 ? 'col-round2' : 'col-round3')
+        : 'col-scheduling';
+      document.getElementById(colId).appendChild(kanbanCard(doc.id, d));
+    });
+  }, err => console.error('onSnapshot error:', err));
+
+</script>
+</body>
+</html>
